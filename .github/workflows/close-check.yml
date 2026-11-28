@@ -1,9 +1,9 @@
 name: close-check
 
 on:
-  schedule:
-    # 北京时间 23:00 = UTC 15:00；提前15分钟触发，脚本内锚定准点
-    - cron: '45 14 * * *'
+  # 不再使用 GitHub 自带的 schedule：该触发器不保证准时，实测会延迟 5~8 小时，
+  # 导致 23:00 的卡片凌晨才发出。改由 Cloudflare Worker 的 Cron Trigger
+  # 在北京 22:45（14:45 UTC）精确 dispatch 本工作流，再由脚本锚定到 23:00 整点发卡。
   workflow_dispatch:
     inputs:
       wait_until_utc_hour:
@@ -31,5 +31,5 @@ jobs:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
-          WAIT_UNTIL_UTC_HOUR: ${{ github.event_name == 'schedule' && '15' || github.event.inputs.wait_until_utc_hour }}
+          WAIT_UNTIL_UTC_HOUR: ${{ github.event.inputs.wait_until_utc_hour }}
         run: node scripts/close_check.mjs

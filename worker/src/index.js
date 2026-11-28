@@ -1,8 +1,18 @@
 // 关门确认卡片回调 Worker
-// 接收飞书卡片按钮回调 → 写 KV 确认状态 → HTTP 响应实时更新卡片
-// GET /status 供 GitHub Actions 轮询确认状态
+// 1) 定时触发：Cloudflare Cron 精确叫醒 GitHub Actions（替代不保证准时的 GitHub schedule）
+// 2) 卡片回调：接收飞书按钮回调 → 写 KV 确认状态 → HTTP 响应实时更新卡片
+// 3) GET /status 供 GitHub Actions 轮询确认状态
 
 const CONFIRM_KEY = 'close_confirm';
+
+// Cloudflare Cron 精度约 ±1 分钟；GitHub 自带的 schedule 实测会延迟数小时。
+// 这里只负责「叫醒」，准时由工作流内部的等待逻辑锚定到 15:00 UTC（北京 23:00）。
+const CLOSE_WORKFLOW = {
+  owner: 'cqjtu-XLJ',
+  repo: 'cloud-automation',
+  file: 'close-check.yml',
+  waitUntilUtcHour: '15',
+};
 
 function json(resp, status, body, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -48,7 +58,70 @@ function buildConfirmedCard(name, timeStr) {
   };
 }
 
+// ============ 定时触发 GitHub Actions ============
+async function dispatchWorkflow(env, wf) {
+  const resp = await fetch(
+    `https://api.github.com/repos/${wf.owner}/${wf.repo}/actions/workflows/${wf.file}/dispatches`,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${env.GITHUB_TOKEN}`,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+        'User-Agent': `${wf.repo}-scheduler`,
+      },
+      body: JSON.stringify({
+        ref: env.GITHUB_REF || 'main',
+        inputs: { wait_until_utc_hour: wf.waitUntilUtcHour },
+      }),
+    }
+  );
+  // 成功时 GitHub 返回 204 No Content
+  if (resp.status !== 204) {
+    const body = await resp.text();
+    throw new Error(`dispatch ${wf.file} 失败 HTTP ${resp.status} ${body.slice(0, 200)}`);
+  }
+}
+
+async function sendChatText(env, text) {
+  const tkResp = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ app_id: env.FEISHU_APP_ID, app_secret: env.FEISHU_APP_SECRET }),
+  });
+  const tk = await tkResp.json();
+  if (tk.code !== 0) throw new Error(`获取 token 失败 code=${tk.code} msg=${tk.msg}`);
+  const resp = await fetch('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${tk.tenant_access_token}` },
+    body: JSON.stringify({ receive_id: env.FEISHU_CHAT_ID, msg_type: 'text', content: JSON.stringify({ text }) }),
+  });
+  const r = await resp.json();
+  if (r.code !== 0) throw new Error(`发消息失败 code=${r.code} msg=${r.msg}`);
+}
+
+async function handleCron(env) {
+  try {
+    await dispatchWorkflow(env, CLOSE_WORKFLOW);
+    console.log('dispatched', CLOSE_WORKFLOW.file);
+  } catch (e) {
+    console.error('dispatch error:', e.message);
+    // 调度失败 = 今晚没人被提醒，必须让群里知道
+    if (env.FEISHU_CHAT_ID) {
+      await sendChatText(
+        env,
+        `🚨 关门提醒调度失败（${new Date().toISOString()}）：${e.message}\n今晚 23:00 的确认卡片可能不会发出，请人工检查。`
+      ).catch(err => console.error('告警发送也失败:', err.message));
+    }
+  }
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(handleCron(env));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 

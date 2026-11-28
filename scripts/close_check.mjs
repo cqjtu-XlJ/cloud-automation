@@ -11,6 +11,7 @@ const APP_SECRET = process.env.FEISHU_APP_SECRET;
 const WAIT_UNTIL_UTC_HOUR = process.env.WAIT_UNTIL_UTC_HOUR; // 15 = 北京 23:00
 const POLL_INTERVAL_MS = 3 * 60 * 1000;                 // 3 分钟重发
 const DEADLINE_UTC_HOUR = 18;                           // UTC 18:00 = 北京 02:00 截止
+const STALE_UTC_HOUR = 16;                              // UTC 16:00 = 北京 00:00，之后不再发「今晚」
 
 // 寒暑假（与排期检查一致）——每年校历更新时改这里
 const HOLIDAYS = [
@@ -84,6 +85,13 @@ function buildConfirmedCard(name, timeStr, operatorId) {
     if (!APP_ID || !APP_SECRET || !CHAT_ID) throw new Error('缺少 FEISHU_APP_ID/SECRET/CHAT_ID');
     const holiday = inHoliday(bjDate());
     if (holiday) { log(`${holiday}期间，跳过关门检查`); return; }
+
+    // 触发链路异常（例如被延迟到凌晨才启动）时，当晚提醒窗口已经过去。
+    // 此时宁可不发，也不要凌晨推一张「今晚关门」卡片、紧接着又触发 02:00 报警。
+    if (new Date().getUTCHours() >= STALE_UTC_HOUR) {
+      log(`已过北京 00:00（UTC ${STALE_UTC_HOUR}:00），当晚提醒窗口已关闭，跳过`);
+      return;
+    }
 
     const client = new lark.Client({ appId: APP_ID, appSecret: APP_SECRET, domain: lark.Domain.Feishu });
 
