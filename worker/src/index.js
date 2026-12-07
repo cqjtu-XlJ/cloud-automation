@@ -23,8 +23,6 @@ const CRON_JOBS = {
   '0 23 * * *': [{ key: 'schedule', wait: '' }],
   // 北京 12:00 = 04:00 UTC
   '0 4 * * *': [{ key: 'schedule', wait: '' }],
-  // 临时自检（部署验证后删除）
-  '15 9 * * *': [{ key: 'schedule', wait: '' }],
 };
 
 function json(resp, status, body, extraHeaders = {}) {

@@ -11,7 +11,7 @@ id = "cda1012787ef4f6897fcc12c57a6e5df"
 #   23:00 UTC = 北京 次日 07:00 → schedule-check
 #   04:00 UTC = 北京 12:00 → schedule-check
 [triggers]
-crons = ["48 14 * * *", "0 23 * * *", "0 4 * * *", "15 9 * * *"]
+crons = ["48 14 * * *", "0 23 * * *", "0 4 * * *"]
 
 [vars]
 # 以下均用 secret 方式存储：
