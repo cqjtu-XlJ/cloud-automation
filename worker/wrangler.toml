@@ -6,17 +6,18 @@ compatibility_date = "2024-11-01"
 binding = "KV"
 id = "cda1012787ef4f6897fcc12c57a6e5df"
 
-# 14:45 UTC = 北京 22:45：提前 15 分钟叫醒 close-check 工作流，
-# 再由脚本内部锚定到 15:00 UTC（北京 23:00）整点发卡。
-# 用它替代 GitHub 自带的 schedule（后者不保证准时，实测延迟 5~8 小时）。
+# Cloudflare Cron 用 UTC；GitHub 自带的 schedule 实测会延迟 5~8 小时，故全部改由这里叫醒。
+#   14:48 UTC = 北京 22:48 → close-check + schedule-check（脚本内部锚定 15:00 UTC / 23:00 北京）
+#   23:00 UTC = 北京 次日 07:00 → schedule-check
+#   04:00 UTC = 北京 12:00 → schedule-check
 [triggers]
-crons = ["45 14 * * *"]
+crons = ["48 14 * * *", "0 23 * * *", "0 4 * * *", "15 9 * * *"]
 
 [vars]
 # 以下均用 secret 方式存储：
 #   wrangler secret put FEISHU_APP_ID
 #   wrangler secret put FEISHU_APP_SECRET
 #   wrangler secret put FEISHU_CHAT_ID    # 调度失败时发告警的群
-#   wrangler secret put GITHUB_TOKEN      # fine-grained PAT，需 Actions: Read and write
+#   wrangler secret put GITHUB_TOKEN      # 需要能 dispatch workflow（fine-grained: Actions Read and write）
 #   wrangler secret put GITHUB_REF        # 可选，默认 main
 #   wrangler secret put STATUS_TOKEN

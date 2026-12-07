@@ -1,13 +1,9 @@
 name: schedule-check
 
 on:
-  schedule:
-    # 北京时间 07:00 = UTC 23:00（前一日）
-    - cron: '0 23 * * *'
-    # 北京时间 12:00 = UTC 04:00
-    - cron: '0 4 * * *'
-    # 北京时间 23:00 = UTC 15:00；提前15分钟触发，脚本内锚定准点
-    - cron: '45 14 * * *'
+  # 不再使用 GitHub 自带的 schedule：实测延迟 5~8 小时（23:00 的提醒凌晨 2~6 点才到）。
+  # 改由 Cloudflare Worker 的 Cron Trigger 精确 dispatch 本工作流。
+  #   23:00 UTC = 北京 07:00   04:00 UTC = 北京 12:00   14:48 UTC = 北京 22:48（脚本锚定 23:00）
   workflow_dispatch:
     inputs:
       wait_until_utc_hour:
@@ -22,7 +18,7 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +32,6 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_NOTIFY_TYPE: ${{ secrets.FEISHU_NOTIFY_TYPE }}
           FEISHU_NOTIFY_ID: ${{ secrets.FEISHU_NOTIFY_ID }}
-          WAIT_UNTIL_UTC_HOUR: ${{ github.event_name == 'schedule' && github.event.schedule == '45 14 * * *' && '15' || github.event.inputs.wait_until_utc_hour }}
+          WAIT_UNTIL_UTC_HOUR: ${{ github.event.inputs.wait_until_utc_hour }}
           FAKE_TODAY: ${{ github.event.inputs.fake_today }}
         run: node scripts/check_schedule.mjs

@@ -5,13 +5,26 @@
 
 const CONFIRM_KEY = 'close_confirm';
 
-// Cloudflare Cron 精度约 ±1 分钟；GitHub 自带的 schedule 实测会延迟数小时。
-// 这里只负责「叫醒」，准时由工作流内部的等待逻辑锚定到 15:00 UTC（北京 23:00）。
-const CLOSE_WORKFLOW = {
-  owner: 'cqjtu-XLJ',
-  repo: 'cloud-automation',
-  file: 'close-check.yml',
-  waitUntilUtcHour: '15',
+// Cloudflare Cron 精度约 ±1 分钟；GitHub 自带的 schedule 实测会延迟 5~8 小时。
+// 这里只负责「叫醒」，准时由工作流内部的等待逻辑锚定到目标整点。
+const WORKFLOWS = {
+  close: { file: 'close-check.yml' },
+  schedule: { file: 'schedule-check.yml' },
+};
+
+// Cloudflare Cron 用 UTC。键必须与 wrangler.toml 的 crons 完全一致。
+const CRON_JOBS = {
+  // 北京 23:00 = 15:00 UTC：22:48 叫醒，脚本内部锚定到 15:00 整点
+  '48 14 * * *': [
+    { key: 'close', wait: '15' },
+    { key: 'schedule', wait: '15' },
+  ],
+  // 北京 07:00 = 前一日 23:00 UTC
+  '0 23 * * *': [{ key: 'schedule', wait: '' }],
+  // 北京 12:00 = 04:00 UTC
+  '0 4 * * *': [{ key: 'schedule', wait: '' }],
+  // 临时自检（部署验证后删除）
+  '15 9 * * *': [{ key: 'schedule', wait: '' }],
 };
 
 function json(resp, status, body, extraHeaders = {}) {
@@ -59,9 +72,11 @@ function buildConfirmedCard(name, timeStr) {
 }
 
 // ============ 定时触发 GitHub Actions ============
-async function dispatchWorkflow(env, wf) {
+async function dispatchWorkflow(env, file, waitUntilUtcHour) {
+  const owner = 'cqjtu-XLJ';
+  const repo = 'cloud-automation';
   const resp = await fetch(
-    `https://api.github.com/repos/${wf.owner}/${wf.repo}/actions/workflows/${wf.file}/dispatches`,
+    `https://api.github.com/repos/${owner}/${repo}/actions/workflows/${file}/dispatches`,
     {
       method: 'POST',
       headers: {
@@ -69,18 +84,18 @@ async function dispatchWorkflow(env, wf) {
         'Accept': 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
         'Content-Type': 'application/json',
-        'User-Agent': `${wf.repo}-scheduler`,
+        'User-Agent': `${repo}-scheduler`,
       },
       body: JSON.stringify({
         ref: env.GITHUB_REF || 'main',
-        inputs: { wait_until_utc_hour: wf.waitUntilUtcHour },
+        inputs: { wait_until_utc_hour: waitUntilUtcHour || '' },
       }),
     }
   );
   // 成功时 GitHub 返回 204 No Content
   if (resp.status !== 204) {
     const body = await resp.text();
-    throw new Error(`dispatch ${wf.file} 失败 HTTP ${resp.status} ${body.slice(0, 200)}`);
+    throw new Error(`dispatch ${file} 失败 HTTP ${resp.status} ${body.slice(0, 200)}`);
   }
 }
 
@@ -101,25 +116,46 @@ async function sendChatText(env, text) {
   if (r.code !== 0) throw new Error(`发消息失败 code=${r.code} msg=${r.msg}`);
 }
 
-async function handleCron(env) {
-  try {
-    await dispatchWorkflow(env, CLOSE_WORKFLOW);
-    console.log('dispatched', CLOSE_WORKFLOW.file);
-  } catch (e) {
-    console.error('dispatch error:', e.message);
-    // 调度失败 = 今晚没人被提醒，必须让群里知道
+async function handleCron(env, cron) {
+  const jobs = CRON_JOBS[cron];
+  // 探针：记录最近一次 Cron 触发时间与内容，便于事后核对
+  try { await env.KV.put('cron_probe', `${new Date().toISOString()} ${cron}`); } catch (e) { console.error('probe fail', e.message); }
+
+  if (!jobs) {
+    console.error('unknown cron:', cron);
+    return;
+  }
+
+  const errors = [];
+  for (const job of jobs) {
+    const wf = WORKFLOWS[job.key];
+    try {
+      await dispatchWorkflow(env, wf.file, job.wait);
+      console.log('dispatched', wf.file, 'wait=', job.wait);
+    } catch (e) {
+      errors.push(e.message);
+    }
+  }
+
+  if (errors.length) {
+    const msg = errors.join(' | ');
+    try { await env.KV.put('cron_error', `${new Date().toISOString()} ${msg}`); } catch (err) {}
+    console.error('dispatch error:', msg);
+    // 调度失败 = 该发的提醒不会发，必须让群里知道
     if (env.FEISHU_CHAT_ID) {
       await sendChatText(
         env,
-        `🚨 关门提醒调度失败（${new Date().toISOString()}）：${e.message}\n今晚 23:00 的确认卡片可能不会发出，请人工检查。`
+        `🚨 提醒调度失败（${new Date().toISOString()} ${cron}）：${msg}\n对应的飞书提醒不会发出，请人工检查。`
       ).catch(err => console.error('告警发送也失败:', err.message));
     }
+  } else {
+    try { await env.KV.delete('cron_error'); } catch (err) {}
   }
 }
 
 export default {
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(handleCron(env));
+    ctx.waitUntil(handleCron(env, controller.cron));
   },
 
   async fetch(request, env) {
